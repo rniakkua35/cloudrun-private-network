@@ -1,0 +1,4 @@
+# VM の起動スクリプトは bash が読むので、Windows で clone しても LF のままにする
+*.tftpl text eol=lf
+*.sh    text eol=lf
+*.tf    text eol=lf

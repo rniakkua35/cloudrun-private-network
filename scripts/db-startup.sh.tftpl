@@ -1,0 +1,57 @@
+#!/bin/bash
+# DB サーバ（PostgreSQL）の初期設定。
+# 起動のたびに実行されるので、2 回目以降は何もしない
+set -euo pipefail
+
+MARKER=/var/lib/crpn-db-setup-done
+if [ -f "$MARKER" ]; then
+  echo "DB setup already done"
+  exit 0
+fi
+
+# Cloud NAT 経由で Debian のリポジトリから入れる
+apt-get update
+DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql
+
+PG_DIR=$(ls -d /etc/postgresql/*/main | head -n 1)
+
+# VPC 内からの接続を受け付ける
+echo "listen_addresses = '*'" >> "$PG_DIR/postgresql.conf"
+
+# Cloud Run（Direct VPC egress）のサブネットからだけ、パスワード認証で受け付ける
+echo "host appdb authenticator ${run_egress_cidr} scram-sha-256" >> "$PG_DIR/pg_hba.conf"
+
+systemctl restart postgresql
+
+export PGCLIENTENCODING=UTF8
+cd /tmp
+
+runuser -u postgres -- psql -v ON_ERROR_STOP=1 \
+  -c "CREATE DATABASE appdb ENCODING 'UTF8' TEMPLATE template0;"
+
+runuser -u postgres -- psql -v ON_ERROR_STOP=1 -d appdb <<'SQL'
+CREATE SCHEMA api;
+
+CREATE TABLE api.todos (
+  id         serial PRIMARY KEY,
+  task       text        NOT NULL,
+  done       boolean     NOT NULL DEFAULT false,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+INSERT INTO api.todos (task, done) VALUES
+  ('PSC 経由で Cloud Run を呼ぶ', true),
+  ('Direct VPC egress で DB に届く', true),
+  ('インターネットに出られないことを確かめる', false);
+
+-- PostgREST が使うロール（https://docs.postgrest.org の手順と同じ構成）
+CREATE ROLE web_anon NOLOGIN;
+GRANT USAGE ON SCHEMA api TO web_anon;
+GRANT SELECT ON api.todos TO web_anon;
+
+CREATE ROLE authenticator NOINHERIT LOGIN PASSWORD '${db_password}';
+GRANT web_anon TO authenticator;
+SQL
+
+touch "$MARKER"
+echo "DB setup finished"

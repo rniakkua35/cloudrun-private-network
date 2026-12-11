@@ -1,0 +1,9 @@
+# terraform.tfvars にコピーして使う
+project_id = "your-project-id"
+
+# 既定値のままでよければ書かなくてよい
+# region = "asia-northeast1"
+# zone   = "asia-northeast1-b"
+
+# PostgreSQL を入れ終わったら false にして apply し直すと、NAT が消えて完全な閉域になる
+# enable_db_nat = false
