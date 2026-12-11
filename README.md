@@ -104,7 +104,7 @@ getent hosts ${URL#https://}
 # ID トークンを付けて呼ぶ → DB の中身が返る
 TOKEN=$(curl -s -H "Metadata-Flavor: Google" \
   "http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience=$URL")
-curl -s -H "Authorization: Bearer $TOKEN" "$URL/todos"
+curl -s -H "X-Serverless-Authorization: Bearer $TOKEN" "$URL/todos"
 
 # トークンなしだと 403（IAM で拒否）
 curl -s -o /dev/null -w '%{http_code}\n' "$URL/todos"
@@ -116,11 +116,24 @@ curl -m 5 -sS https://www.google.com || echo "外に出られない（期待ど�
 timeout 3 bash -c '</dev/tcp/10.10.2.10/5432' && echo open || echo blocked
 ```
 
+ID トークンは、ふつうの `Authorization` ヘッダーではなく `X-Serverless-Authorization` ヘッダーで送ります。
+Cloud Run は IAM の確認に使った `Authorization` ヘッダーをコンテナにも渡すので、PostgREST がそれを自分用の JWT として検証しようとして
+`{"code":"PGRST300","message":"Server lacks JWT secret"}`（500）になるためです。
+`X-Serverless-Authorization` で送ると、IAM の確認は Cloud Run が行い、アプリには `Authorization` が届きません。
+
+つまずきやすいところ:
+
+- apply の直後は、トークンを付けても 403 になることがあります。呼び出し権限（`roles/run.invoker`）が反映されるまで数分待ってください
+- DB の初期設定が終わるまでは 503 になります。Cloud Run のログに `connection to server at "10.10.2.10", port 5432 failed: Connection refused` が出ていれば、経路とファイアウォールは通っていて、PostgreSQL がまだ待ち受けていないだけです（ファイアウォールで止まっているときはタイムアウトになります）
+
 ### 2. 手元の PC から呼んでみる（届かないことの確認）
 
 ```powershell
 curl.exe -s -o NUL -w "%{http_code}" "<cloud_run_url>/todos"   # 404 になる（ingress で拒否）
 ```
+
+正しい ID トークンを付けても 404 です。IAM より手前の ingress で止まります。
+VPC の中から呼んで 403、外から呼んで 404 になるのは、この順番の違いです。
 
 ### 3. DB 側で接続元を見る（下り）
 
@@ -160,6 +173,7 @@ terraform apply
 - `cloudrun.tf` の `egress` を `PRIVATE_RANGES_ONLY` に変える → プライベート IP 宛てだけ VPC を通り、それ以外は Google の既定経路で外に出る
 - `network.tf` の `allow_run_to_db` の `source_tags` を外す（または別のタグにする）→ Cloud Run が DB に届かず 503 になる
 - `ingress` を `INGRESS_TRAFFIC_ALL` に変える → 手元の PC からも届く（トークンがなければ 403）
+- クライアントで `X-Serverless-Authorization` の代わりに `Authorization` でトークンを送る → IAM は通るが PostgREST が 500 を返す
 
 ## 片付ける
 
